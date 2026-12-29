@@ -5,6 +5,7 @@
 #include "common/WithErrnoCheck.h"
 
 #include <sys/ptrace.h>
+#include <sys/uio.h>
 
 #include <csignal>
 #include <cstdint>
@@ -185,6 +186,41 @@ reg_t Tracee::getInstructionPointer() const {
 #else
 #error "arch not supported"
 #endif
+}
+
+reg_t Tracee::getStackPointer() const {
+#if defined(__x86_64__)
+    return regs_.rsp;
+#elif defined(__i386__)
+    return regs_.esp;
+#else
+#error "arch not supported"
+#endif
+}
+
+Arch Tracee::getExecutionArch() const {
+#if defined(__x86_64__)
+    // __USER32_CS, 64-bit code runs with __USER_CS (0x33)
+    return regs_.cs == 0x23 ? Arch::X86 : Arch::X86_64;
+#elif defined(__i386__)
+    return Arch::X86;
+#else
+#error "arch not supported"
+#endif
+}
+
+bool Tracee::readMemory(uint64_t address, void* buffer, size_t size) {
+    struct iovec local = {buffer, size};
+    struct iovec remote = {reinterpret_cast<void*>(address), size};
+    return process_vm_readv(getPid(), &local, 1, &remote, 1, 0) ==
+           static_cast<ssize_t>(size);
+}
+
+bool Tracee::writeMemory(uint64_t address, const void* buffer, size_t size) {
+    struct iovec local = {const_cast<void*>(buffer), size};
+    struct iovec remote = {reinterpret_cast<void*>(address), size};
+    return process_vm_writev(getPid(), &local, 1, &remote, 1, 0) ==
+           static_cast<ssize_t>(size);
 }
 
 void Tracee::setRegisters(reg_t rip, reg_t rax, reg_t rdx) {

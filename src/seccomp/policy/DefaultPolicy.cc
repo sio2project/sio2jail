@@ -5,11 +5,92 @@
 #include "seccomp/action/ActionTrace.h"
 #include "seccomp/filter/LibSeccompFilter.h"
 
+#include <cerrno>
+#include <cstdint>
 #include <fcntl.h>
+#include <sys/sysinfo.h>
+#include <unistd.h>
 
 namespace s2j {
 namespace seccomp {
 namespace policy {
+
+namespace {
+
+// Layout of struct sysinfo seen by 32-bit programs on 64-bit kernel.
+struct CompatSysinfo {
+    int32_t uptime;
+    uint32_t loads[3];
+    uint32_t totalram;
+    uint32_t freeram;
+    uint32_t sharedram;
+    uint32_t bufferram;
+    uint32_t totalswap;
+    uint32_t freeswap;
+    uint16_t procs;
+    uint16_t pad;
+    uint32_t totalhigh;
+    uint32_t freehigh;
+    uint32_t mem_unit;
+    char _f[8];
+};
+
+/**
+ * sysinfo with uptime and load averages zeroed. Memory information is real,
+ * libc uses it e.g. in sysconf(_SC_PHYS_PAGES).
+ */
+tracer::TraceAction emulateSysinfo(tracer::Tracee& tracee) {
+    struct sysinfo info {};
+    if (sysinfo(&info) != 0) {
+        tracee.cancelSyscall(-EFAULT);
+        return tracer::TraceAction::CONTINUE;
+    }
+    info.uptime = 0;
+    info.loads[0] = info.loads[1] = info.loads[2] = 0;
+
+    uint64_t address = tracee.getSyscallArgument(0);
+    bool written;
+    if (sizeof(long) == 8 && tracee.getSyscallArch() == tracer::Arch::X86) {
+        // Same scaling as kernel's compat_sys_sysinfo
+        if ((info.totalram >> 32) != 0 || (info.totalswap >> 32) != 0) {
+            int bitcount = 0;
+            const auto pageSize = static_cast<uint64_t>(getpagesize());
+            while (info.mem_unit < pageSize) {
+                info.mem_unit <<= 1;
+                bitcount++;
+            }
+            info.totalram >>= bitcount;
+            info.freeram >>= bitcount;
+            info.sharedram >>= bitcount;
+            info.bufferram >>= bitcount;
+            info.totalswap >>= bitcount;
+            info.freeswap >>= bitcount;
+            info.totalhigh >>= bitcount;
+            info.freehigh >>= bitcount;
+        }
+
+        CompatSysinfo compat{};
+        compat.totalram = info.totalram;
+        compat.freeram = info.freeram;
+        compat.sharedram = info.sharedram;
+        compat.bufferram = info.bufferram;
+        compat.totalswap = info.totalswap;
+        compat.freeswap = info.freeswap;
+        compat.procs = info.procs;
+        compat.totalhigh = info.totalhigh;
+        compat.freehigh = info.freehigh;
+        compat.mem_unit = info.mem_unit;
+        written = tracee.writeMemory(address, &compat, sizeof(compat));
+    }
+    else {
+        written = tracee.writeMemory(address, &info, sizeof(info));
+    }
+
+    tracee.cancelSyscall(written ? 0 : -EFAULT);
+    return tracer::TraceAction::CONTINUE;
+}
+
+} // namespace
 
 DefaultPolicy::DefaultPolicy(bool randomizeTime)
         : BaseSyscallPolicy(std::make_shared<action::ActionKill>())
@@ -119,9 +200,12 @@ void DefaultPolicy::addSystemInformationRules() {
                    "geteuid",   "geteuid32",     "getegid",      "getegid32",
                    "getrlimit", "ugetrlimit",    "getcpu",       "gettid",
                    "getcwd",    "uname",         "olduname",     "oldolduname",
-                   "sysinfo",   "sched_getaffinity", "sched_yield"});
+                   "sched_getaffinity", "sched_yield"});
 
     if (randomizeTime_) {
+        // sysinfo exposes uptime in seconds
+        rules_.emplace_back(
+                SeccompRule("sysinfo", action::ActionTrace(emulateSysinfo)));
         for (const auto& syscall :
              {"clock_gettime", "clock_gettime64", "clock_getres",
               "clock_getres_time64", "gettimeofday", "time"}) {
@@ -130,8 +214,9 @@ void DefaultPolicy::addSystemInformationRules() {
         }
     }
     else {
-        allowSyscalls({"clock_gettime", "clock_gettime64", "clock_getres",
-                       "clock_getres_time64", "gettimeofday", "time"});
+        allowSyscalls({"sysinfo", "clock_gettime", "clock_gettime64",
+                       "clock_getres", "clock_getres_time64", "gettimeofday",
+                       "time"});
     }
 
     // Allow PR_SET_NAME (15) for thread naming - safe operation

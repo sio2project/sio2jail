@@ -1,11 +1,14 @@
 #include "TimeRandomizerListener.h"
 
+#include "common/Exception.h"
 #include "common/WithErrnoCheck.h"
 #include "logger/Logger.h"
 
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
+#include <elf.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
 
@@ -34,6 +37,60 @@ void TimeRandomizerListener::onPostForkChild() {
             0);
 
     logger::debug("Disabled RDTSC/RDTSCP via PR_SET_TSC");
+}
+
+tracer::TraceAction TimeRandomizerListener::onPostExec(
+        const tracer::TraceEvent& /* traceEvent */,
+        tracer::Tracee& tracee) {
+    TRACE();
+
+    // vDSO clock_gettime/gettimeofday/time read the time from the vvar page
+    // without a syscall (and *_COARSE clocks and time() without RDTSC), which
+    // bypasses both seccomp and RDTSC emulation. libc locates vDSO through
+    // AT_SYSINFO_EHDR in the auxiliary vector, so we replace that entry with
+    // AT_IGNORE right after execve, before any code of the new program runs.
+    // libc then falls back to real syscalls, which are blocked by seccomp.
+    // The vDSO itself stays mapped, so this does not stop a program that
+    // looks for it deliberately.
+    const size_t wordSize =
+            tracee.getExecutionArch() == tracer::Arch::X86 ? 4 : 8;
+
+    uint64_t address = tracee.getStackPointer();
+    auto readWord = [&tracee, wordSize](uint64_t addr, uint64_t& word) {
+        word = 0;
+        return tracee.readMemory(addr, &word, wordSize);
+    };
+
+    // Stack after execve: argc, argv..., NULL, envp..., NULL, auxv...
+    uint64_t word;
+    if (!readWord(address, word)) {
+        throw Exception("Failed to read tracee stack");
+    }
+    address += (word + 2) * wordSize;
+    do {
+        if (!readWord(address, word)) {
+            throw Exception("Failed to read tracee environment");
+        }
+        address += wordSize;
+    } while (word != 0);
+
+    for (;; address += 2 * wordSize) {
+        if (!readWord(address, word)) {
+            throw Exception("Failed to read tracee auxiliary vector");
+        }
+        if (word == AT_NULL) {
+            break;
+        }
+        if (word == AT_SYSINFO_EHDR) {
+            uint64_t ignore = AT_IGNORE;
+            if (!tracee.writeMemory(address, &ignore, wordSize)) {
+                throw Exception("Failed to hide vDSO from tracee");
+            }
+            logger::debug("Hid vDSO from tracee auxiliary vector");
+        }
+    }
+
+    return tracer::TraceAction::CONTINUE;
 }
 
 tracer::TraceAction TimeRandomizerListener::onTraceEvent(

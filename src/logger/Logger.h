@@ -74,6 +74,10 @@ public:
 
     virtual bool isLoggerFD(int fd) const noexcept = 0;
 
+    virtual bool isEnabled() const noexcept {
+        return true;
+    }
+
     /**
      * Singleton pattern for logger.
      */
@@ -129,6 +133,12 @@ inline bool isLoggerFD(int fd) noexcept {
 
 template<typename... Args>
 void Logger::log(const std::string& level, Args&&... args) noexcept {
+    // Skip gettimeofday too: in the child, after PR_SET_TSC, it would go
+    // through RDTSC emulation (see TimeRandomizerListener).
+    if (!isEnabled()) {
+        return;
+    }
+
     std::stringstream stream;
 
     struct timeval tv;

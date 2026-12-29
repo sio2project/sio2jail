@@ -11,6 +11,11 @@ class TestFakeTime(unittest.TestCase):
     RDTSCP_PATH = os.path.join(TEST_BIN_PATH, 'time-rdtscp')
     RDTSC_TWICE_PATH = os.path.join(TEST_BIN_PATH, 'time-rdtsc-twice')
     NOTIME_PATH = os.path.join(TEST_BIN_PATH, 'time-notime')
+    CLOCK_COARSE_PATH = os.path.join(TEST_BIN_PATH, 'time-clock-coarse')
+    TIME_PATH = os.path.join(TEST_BIN_PATH, 'time-time')
+    SYSINFO_PATHS = [os.path.join(TEST_BIN_PATH, 'time-sysinfo'),
+                     os.path.join(TEST_BIN_PATH, 'time-sysinfo_32')]
+    FAKE_MODES = ['random', 'zero']
 
     def setUp(self):
         self.sio2jail = SIO2Jail()
@@ -20,20 +25,43 @@ class TestFakeTime(unittest.TestCase):
         self.assertEqual(result.supervisor_return_code, 0)
         self.assertTrue(any('OK' in line for line in result.stdout))
 
-    def test_clock_gettime_fake_random(self):
-        result = self.sio2jail.run(
-            self.CLOCK_GETTIME_PATH,
-            extra_options=['--fake-time', 'random'])
-        # vDSO clock_gettime uses RDTSC internally, which is now emulated
-        # with random values. The program gets a garbage timestamp
-        # or EPERM if it falls back to a real syscall.
-        self.assertEqual(result.supervisor_return_code, 0)
+    def assertBlocked(self, path):
+        for mode in self.FAKE_MODES:
+            with self.subTest(mode=mode):
+                result = self.sio2jail.run(
+                    path, extra_options=['--fake-time', mode])
+                self.assertEqual(result.supervisor_return_code, 0)
+                self.assertIn('BLOCKED', result.stdout)
 
-    def test_clock_gettime_fake_zero(self):
-        result = self.sio2jail.run(
-            self.CLOCK_GETTIME_PATH,
-            extra_options=['--fake-time', 'zero'])
+    def test_clock_gettime_fake(self):
+        # vDSO is hidden, so libc falls back to the syscall
+        self.assertBlocked(self.CLOCK_GETTIME_PATH)
+
+    def test_clock_coarse_allowed_by_default(self):
+        result = self.sio2jail.run(self.CLOCK_COARSE_PATH)
         self.assertEqual(result.supervisor_return_code, 0)
+        self.assertTrue(any('OK' in line for line in result.stdout))
+
+    def test_clock_coarse_fake(self):
+        self.assertBlocked(self.CLOCK_COARSE_PATH)
+
+    def test_time_allowed_by_default(self):
+        result = self.sio2jail.run(self.TIME_PATH)
+        self.assertEqual(result.supervisor_return_code, 0)
+        self.assertTrue(any('OK' in line for line in result.stdout))
+
+    def test_time_fake(self):
+        self.assertBlocked(self.TIME_PATH)
+
+    def test_sysinfo_fake(self):
+        for path in self.SYSINFO_PATHS:
+            for mode in self.FAKE_MODES:
+                with self.subTest(path=path, mode=mode):
+                    result = self.sio2jail.run(
+                        path, extra_options=['--fake-time', mode])
+                    self.assertEqual(result.supervisor_return_code, 0)
+                    self.assertIn('UPTIME 0', result.stdout)
+                    self.assertIn('RAM OK', result.stdout)
 
     def test_rdtsc_emulated_random(self):
         result = self.sio2jail.run(
