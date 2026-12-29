@@ -11,6 +11,10 @@ public:
         return false;
     }
 
+    bool isEnabled() const noexcept override {
+        return false;
+    }
+
 protected:
     void write(const std::string&) noexcept override {}
 };
