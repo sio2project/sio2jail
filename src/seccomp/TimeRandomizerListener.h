@@ -14,6 +14,10 @@ public:
 
     void onPostForkChild() override;
 
+    tracer::TraceAction onPostExec(
+            const tracer::TraceEvent& traceEvent,
+            tracer::Tracee& tracee) override;
+
     tracer::TraceAction onTraceEvent(
             const tracer::TraceEvent& traceEvent,
             tracer::Tracee& tracee) override;

@@ -54,7 +54,21 @@ public:
     void cancelSyscall(reg_t returnValue);
 
     reg_t getInstructionPointer() const;
+    reg_t getStackPointer() const;
     void setRegisters(reg_t rip, reg_t rax, reg_t rdx);
+
+    /**
+     * Architecture the tracee is currently executing in (based on the code
+     * segment), valid also outside of syscall stops.
+     */
+    Arch getExecutionArch() const;
+
+    /**
+     * Read/write tracee memory, return false unless whole buffer was
+     * transferred.
+     */
+    bool readMemory(uint64_t address, void* buffer, size_t size);
+    bool writeMemory(uint64_t address, const void* buffer, size_t size);
 
     void suppressSignal() { signalSuppressed_ = true; }
     bool isSignalSuppressed() const { return signalSuppressed_; }
